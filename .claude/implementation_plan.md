@@ -72,7 +72,7 @@
 | Edge | **Cloudflare Workers Free** | 100k req/日 | — |
 
 > ⚠️ 以上額度為規劃參考，開通前以各官方價格頁為準。AWS 2025 年後的新帳戶 Free Plan 規則需在 Week 0 確認 Always Free 項目是否適用於你的帳戶方案。設定 **AWS Budgets（$1 / $5 警示）**，並記住預算通知 ≠ 硬性停止。
-> ⚠️ Cloudflare → AWS 是跨雲呼叫：Worker 需要一組**只允許 `sqs:SendMessage`（單一 queue）與 `lambda:InvokeFunctionUrl` + `lambda:InvokeFunction`（同一個 function；2025 年後 Function URL 需兩者）** 的 IAM user key，存於 Worker secret，每 90 天輪替。這是本架構唯一的長期 AWS 憑證，需列入威脅模型。
+> ⚠️ Cloudflare → AWS 是跨雲呼叫：Worker 需要一組**只允許 `sqs:SendMessage`（單一 queue）與 `lambda:InvokeFunctionUrl`（單一 function）** 的 IAM user key，存於 Worker secret，每 90 天輪替。這是本架構唯一的長期 AWS 憑證，需列入威脅模型。
 
 ---
 
@@ -89,7 +89,7 @@ VaultSaaS/
 │   ├── cmd/recon/           # Lambda: scheduled reconciliation
 │   ├── internal/domain/     # 狀態機、對帳、審批規則（唯一寫入邏輯）
 │   ├── internal/bitgo/      # BitGo REST client（重試、限流、錯誤分類）
-│   ├── internal/store/      # pgx（手寫 SQL，未採 sqlc），RLS session 設定
+│   ├── internal/store/      # pgx + sqlc，RLS session 設定
 │   ├── internal/crypto/     # token 信封加密
 │   └── internal/authz/      # RBAC
 ├── db/migrations/           # SQL migrations（supabase CLI 或 goose）
@@ -157,10 +157,10 @@ terraform {
 **原則 0「AWS 不可使用任何付費服務」的強制機制**
 
 1. **資源類型白名單**（CI 對 `terraform show -json tfplan` 跑 conftest/OPA，不在名單即 fail）：
-   `aws_iam_*`（`aws_iam_access_key` 除外）、`aws_lambda_function`、`aws_lambda_function_url`、`aws_lambda_permission`、`aws_lambda_event_source_mapping`、`aws_sqs_queue`、`aws_sqs_queue_redrive_policy`、`aws_scheduler_schedule`、`aws_ssm_parameter`、`aws_cloudwatch_log_group`、`aws_cloudwatch_metric_alarm`、`aws_sns_topic`／`aws_sns_topic_subscription`（Always Free：1,000 封 email／月，用於告警通知）、`aws_budgets_budget`。
+   `aws_iam_*`、`aws_lambda_function`、`aws_lambda_function_url`、`aws_lambda_permission`、`aws_lambda_event_source_mapping`、`aws_sqs_queue`、`aws_sqs_queue_redrive_policy`、`aws_scheduler_schedule`、`aws_ssm_parameter`、`aws_cloudwatch_log_group`、`aws_cloudwatch_metric_alarm`、`aws_budgets_budget`。
 2. **屬性規則**：
    - `aws_ssm_parameter.tier == "Standard"`（Advanced 收費）；SecureString 不得指定自建 `key_id`（只用 `aws/ssm`）。
-   - `aws_cloudwatch_log_group.retention_in_days` 必填且 ≤ 7；alarm 每個環境 ≤ 5（dev + prod 共用免費 10 個）。
+   - `aws_cloudwatch_log_group.retention_in_days` 必填且 ≤ 7；alarm 總數 ≤ 10。
    - `aws_lambda_function`：`architectures = ["arm64"]`、`memory_size <= 256`、`timeout <= 30`、不啟用 `tracing_config Active`、不掛 VPC（避免 NAT）、不設 provisioned concurrency。
    - `aws_lambda_event_source_mapping.scaling_config.maximum_concurrency = 2`（限制失控；不用 reserved concurrency，因新帳號總配額可能只有 10）。
    - `aws_budgets_budget` 最多 2 個（$0.01「零花費」警示 + $5 上限警示）。
@@ -252,59 +252,31 @@ user_wallets               (user_id, chain, address, verified_at)  -- SIWE 連�
 - [ ] Terraform 前置：安裝 Terraform ≥ 1.10、`wrangler r2 bucket create vaultops-tfstate`、建立 R2 / Cloudflare scoped API tokens、驗證 R2 對 `use_lockfile` 的支援。
 - [ ] 副線：列出 15 個台灣／APAC 潛在客戶名單（Web3 團隊、有穩定幣收款的 SaaS、OTC desk），寄出訪談邀請。
 
-### M1 — Foundation（第 1–2 週，~20h）— ✅ 完成（本機驗收；實際部署待 Week 0 憑證）
-- [x] monorepo 骨架 — `30c0228`
-- [x] Go `api` Lambda + Function URL adapter、SSM config、`/healthz` — `95d76af`
-- [x] `internal/bitgo` 唯讀 client（D5 guard）+ mock BitGo + `GET /v1/wallets` — `15d919b`
-- [x] Edge Worker 以 SigV4 呼叫 core — `e593b5d`
-- [x] Dashboard 雛形（錢包與餘額）— `eb69472`
-- [x] Terraform `bootstrap`（GitHub OIDC + CI roles）— `99f33ab`
-- [x] Terraform `aws-core`、`aws-edge-access`、`cloudflare-edge`、`envs/dev|prod`（R2 backend）— `d4b7daa`
-- [x] 原則 0 conftest 守門 + `infra-plan` 等 workflows — `92209f1`
-- [x] Robot M1 驗收 + compliance 套件（11/11、12/12）— `a546792`
-- [ ] `terraform apply` 到真實 AWS / Cloudflare（需 Week 0 帳號與憑證）
-- **驗收**：Dashboard 雛形能列出 testnet 錢包與餘額。（以 mock BitGo 通過；真實 testnet 待 Week 0）
+### M1 — Foundation（第 1–2 週，~20h）
+- monorepo 骨架；Terraform `bootstrap`（GitHub OIDC + CI roles）→ `envs/dev` 套用 `aws-core`、`aws-edge-access`、`cloudflare-edge`（R2 backend）。
+- `infra-plan` workflow + 原則 0 conftest 守門上線（之後所有 infra 變更都經此檢查）。
+- Go `api` Lambda + Function URL；Worker 以 SigV4 呼叫；`/healthz` 端到端通。
+- `internal/bitgo` client：list wallets / get transfer（testnet）。
+- **驗收**：Dashboard 雛形能列出 testnet 錢包與餘額。
 
-### M2 — Ingest Pipeline（第 3–5 週，~30h）— ✅ 完成
-- [x] transfers 狀態機與單元測試 — `4cd76a3`
-- [x] `app` schema migrations、pgx store、`vaultctl`（含 webhook replay 工具）— `36d0757`
-- [x] SQS worker：重新查詢 BitGo、去重、DLQ 前告警 — `2c85da6`
-- [x] Edge webhook 入口 → SQS — `90bf454`
-- [x] CI：Postgres 測試服務、部署前 migration — `8738c58`
-- [x] Robot M2 驗收（10/10）+ compliance（M1+M2 共 36/36）— `f5440d4`
-- **驗收**：同一 webhook 重送 10 次只入帳一次；故意讓 BitGo 查詢失敗會進 DLQ 並產生 alert。✅
+### M2 — Ingest Pipeline（第 3–5 週，~30h）
+- Webhook 入口 → SQS → worker → Postgres；DLQ + alarm。
+- transfers 狀態機與單元測試；webhook replay 工具（重送錄製的 payload）。
+- **驗收**：同一 webhook 重送 10 次只入帳一次；故意讓 BitGo 查詢失敗會進 DLQ 並產生 alert。
 
-### M3 — Tenancy, Auth, RBAC, Audit（第 6–7 週，~20h）— ✅ 完成
-- [x] 成員、邀請、所有 `app` 表 RLS、audit hash chain + append-only trigger — `4f789ac`
-- [x] 每租戶 BitGo 連線（AES-256-GCM 加密，移除共用 token）— `aa515e3`
-- [x] Go authz（RBAC）+ org API + SIWE 連結錢包（D4：僅連結身分）— `54ce433`
-- [x] Edge 驗證 Supabase JWT（JWKS）並轉送身分；`supabase/config.toml`（Data API 只暴露 `public`、停用 web3 登入）；本機 `mockauth` — `17743db`
-- [x] 每日 R2 audit 錨點（`recon` Lambda `audit_anchor` 任務 + 排程；可偵測整條鏈重算的竄改）— `eb48b65`
-- [x] Dashboard 登入（Supabase email OTP／本機 mockauth）、組織建立與切換、BitGo 連線、成員邀請、轉帳與告警、連結錢包 — `f04aa8f`
-- [x] 修正：本機 anchor 目錄在含 `..` 的路徑下找不到舊錨點 — `0102e11`
-- [x] Robot M3 驗收（12/12）+ compliance；M1/M2 套件改為帶身分呼叫（M1–M3 共 51/51）— `1a1093d`
-- **驗收**：跨租戶存取整合測試（BOLA/IDOR 案例）全數被拒；修改 audit_logs 被 trigger 拒絕。✅
+### M3 — Tenancy, Auth, RBAC, Audit（第 6–7 週，~20h）
+- Supabase Auth + 邀請流程 + SIWE 連結錢包。
+- RLS policies + Go authz；audit hash chain + 每日 R2 錨點。
+- **驗收**：跨租戶存取整合測試（BOLA/IDOR 案例）全數被拒；修改 audit_logs 被 trigger 拒絕。
 
-### M4 — Reconciliation & Reporting（第 8–10 週，~30h）— ✅ 完成
-- [x] Schema：expected_payments、reconciliation_runs/items、transfers.receive_address — `e2c3d12`
-- [x] 對帳引擎（BitGo 回補漏掉的 webhook、狀態修正、預期收款比對）— `24dbdcf`
-- [x] expected_payments CSV 匯入 API + 對帳 API + `recon` 排程任務 — `4ca487c`
-- [x] 每日報表 CSV → R2（短效 signed URL；防 CSV injection）— `a7f37ff`
-- [x] Dashboard：匯入、執行對帳、差異清單、下載報表 — `48036dd`
-- [x] Robot M4 驗收（9/9）+ compliance；M1–M4 共 63/63 — `0fa5875`
-- 差異分類：`matched`、`amount_mismatch`、`missing_bitgo`、`missing_internal`（多出入帳）、`status_mismatch`，另加 `missed_webhook`（BitGo 有、帳本沒有 → 回補）。
-- **驗收**：在 testnet 製造「漏 webhook」「金額不符」「多出入帳」三種情境，皆被正確分類。✅（以 mock BitGo）
+### M4 — Reconciliation & Reporting（第 8–10 週，~30h）
+- `recon` 排程、expected_payments CSV 匯入、差異分類、每日報表到 R2。
+- **驗收**：在 testnet 製造「漏 webhook」「金額不符」「多出入帳」三種情境，皆被正確分類。
 
-### M5 — Security Alerts & Demo（第 11–12 週，~20h）— ✅ 完成（除 Demo 影片）
-- [x] 告警規則：大額、新目的地址、政策變更、DLQ 堆積、token 即將過期 — `da10c4c`
-- [x] 告警設定／解除 API 與 Dashboard（門檻、token 到期日）— `06dcc35`
-- [x] SAST（gosec、semgrep）、依賴掃描（govulncheck、npm audit、Dependabot）、Terraform 掃描（tflint、trivy）— `bf83d8b`
-- [x] threat model（STRIDE）與 runbooks（edge key 輪替、DLQ、備份還原、keyring 輪替）— `fe65892`
-- [x] 每日 `pg_dump` 加密備份至 R2（GitHub Actions，age 加密）— `ff437b8`
-- [x] README demo 流程（`make demo`）— `437bc1c`
-- [ ] Demo 影片（需人工錄製；`make demo` 會產生各步驟截圖）
-- [x] Robot M5 端到端驗收（8/8）+ compliance；全部套件 73/73 — `0def766`
-- **驗收**：完整展示「BitGo testnet 轉帳 → webhook → 入帳 → 對帳 → 報表 → 告警」。✅（`make demo`，以 mock BitGo）
+### M5 — Security Alerts & Demo（第 11–12 週，~20h）
+- 告警規則：大額、新目的地址、政策變更、DLQ 堆積、token 即將過期。
+- SAST（gosec、semgrep）、依賴掃描、threat model 文件、Demo 影片與 README。
+- **驗收**：完整展示「BitGo testnet 轉帳 → webhook → 入帳 → 對帳 → 報表 → 告警」。
 
 ### Phase 2（MVP 後，約 6–8 週）— Approve + 商業化
 - §5.4 審批功能（per-user token、EIP-712 step-up、OTP）。
@@ -340,7 +312,7 @@ user_wallets               (user_id, chain, address, verified_at)  -- SIWE 連�
 
 ## 9. 安全基線（DevSecOps）
 
-- IAM 最小權限：每個 Lambda 獨立 role；Worker 的 IAM user 只有三個 action（`lambda:InvokeFunctionUrl`、`lambda:InvokeFunction`、`sqs:SendMessage`），皆限定單一資源。
+- IAM 最小權限：每個 Lambda 獨立 role；Worker 的 IAM user 只有兩個 action。
 - 機密：SSM SecureString（master key）→ 應用層 AES-256-GCM 加密 BitGo tokens，含 `key_version` 以利輪替。
 - Edge：Cloudflare WAF managed rules、rate limiting、`/admin` 以 Cloudflare Access 保護。
 - 應用：所有輸入 schema 驗證（Worker 用 zod、Go 用強型別 struct + 驗證）；輸出不含 token；CSP、HSTS。
@@ -369,6 +341,6 @@ user_wallets               (user_id, chain, address, verified_at)  -- SIWE 連�
 ## 11. 尚待決定（不阻擋 M1）
 
 - [ ] 前端是否需要 SSR／SEO 行銷頁（目前：Vite SPA + 另以靜態頁做 landing）。
-- [x] Migrations 工具：goose（`vaultctl migrate`，版本表放在非公開 schema `vaultops_meta`）。
+- [ ] Migrations 工具：supabase CLI vs goose（傾向 goose，與 Go 一致）。
 - [ ] 計費 MoR 選擇（Paddle vs Lemon Squeezy vs ECPay）— Phase 2 前決定。
 - [ ] 第二條鏈的 wallet login（Solana）— 視客戶訪談需求。
