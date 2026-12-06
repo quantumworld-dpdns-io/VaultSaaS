@@ -35,7 +35,7 @@ jobs:
           DATABASE_OWNER_URL: ${{ secrets.DATABASE_OWNER_URL }}
           VAULTOPS_APP_DB_PASSWORD: ${{ secrets.VAULTOPS_APP_DB_PASSWORD }}
         run: go run ./cmd/vaultctl migrate --dir ../../db/migrations --set-app-password
-      - uses: aws-actions/configure-aws-credentials@e1253824e5c10ff9df46874f81ed3ec929e19cfd # v6.3.0
+      - uses: aws-actions/configure-aws-credentials@dc15517bef6b1d2dbba9c6871a971c61ecfbc08e # v6.3.2
         with:
           role-to-assume: arn:aws:iam::${{ vars.AWS_ACCOUNT_ID }}:role/vaultops-deploy
           aws-region: ap-northeast-1
